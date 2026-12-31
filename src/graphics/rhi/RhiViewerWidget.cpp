@@ -254,13 +254,34 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
         clearData();
         return;
     }
-    const bool first = m_points == 0;
+    const bool first = m_points == 0 && (!m_acceptedEmpty || m_fitAfterEmpty);
+    const bool acceptedEmpty = payload->isAcceptedEmpty();
+    m_acceptedEmpty = acceptedEmpty;
     m_points = payload->vertices.size();
     m_hasTriangles = !payload->indices.empty();
     m_staged = payload->source ? std::visit([](const auto& source) { return source.revision; }, *payload->source) : 0U;
-    const auto bounds = contentBounds(*payload);
-    const bool boundsChanged = bounds.center != m_bounds.center || bounds.halfExtent != m_bounds.halfExtent;
-    m_bounds = bounds;
+    bool boundsChanged = false;
+    if (acceptedEmpty) {
+        // No pick or measurement readout survives a newly accepted blank.
+        m_drag.reset();
+        m_rangePick.reset();
+        m_pick.reset();
+        updatePickMarker();
+        m_rangeReference.reset();
+        m_planeSelection.reset();
+        m_nextRangeInspectionResource.clear();
+        if (payload->emptyMode == DrawPayload::EmptyMode::ResetView) {
+            m_camera.reset();
+            m_established.reset();
+            m_bounds = {};
+            m_fitAfterEmpty = false;
+        }
+    } else {
+        const auto bounds = contentBounds(*payload);
+        boundsChanged = bounds.center != m_bounds.center || bounds.halfExtent != m_bounds.halfExtent;
+        m_bounds = bounds;
+        m_fitAfterEmpty = false;
+    }
     m_core.setPayload(std::move(*payload));
     m_contributions.installRevision(revision, m_counters.get());
     m_installedRevision = revision;
@@ -270,8 +291,8 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_failedRevision = 0;
     m_renderFinishedOwed = true;
     trackTopLevelWindow();
-    if (first || !m_camera) resetCamera();
-    else if (boundsChanged) {
+    if (!acceptedEmpty && (first || !m_camera)) resetCamera();
+    else if (!acceptedEmpty && boundsChanged) {
         // An explicit clip still applies to the geometry it was set on.
         // For new bounds refit depth only, without resetting the user's view.
         const auto camera = withContentClipping(*m_camera, m_bounds);
@@ -281,6 +302,7 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     // An already hidden or unexposed target gets no draw and no further
     // window event, so nothing else would finish this content.
     if (!canRenderNow()) queueUnpresentedSettle();
+    if (acceptedEmpty) reportInspection({});
 }
 
 void RhiViewerWidget::clearData()
@@ -288,6 +310,8 @@ void RhiViewerWidget::clearData()
     m_core.setPayload({});
     m_points = m_staged = m_installedRevision = 0;
     m_hasTriangles = false;
+    m_acceptedEmpty = false;
+    m_fitAfterEmpty = false;
     m_drag.reset();
     m_rangePick.reset();
     m_pick.reset();
@@ -422,7 +446,10 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
 
 void RhiViewerWidget::resetCamera()
 {
-    if (!m_points) return;
+    if (!m_points) {
+        if (m_acceptedEmpty) m_fitAfterEmpty = true;
+        return;
+    }
     if (setCameraState(fittedCamera())) m_established = currentCameraView();
 }
 
@@ -441,6 +468,7 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
 {
     if (!m_core.setCamera(camera)) return false;
     m_camera = camera;
+    m_fitAfterEmpty = false;
     // A new attempt is scheduled below, so an earlier failure no longer
     // decides the pending observers.
     m_drawFailed = false;

@@ -97,6 +97,13 @@ Intensity range, and an unavailable explicit quantity does not pin a pixel range
   decides this as it does for the [comparison of results](analysis.md); a changed display name does not matter.
   `Fixed` uses the configured range of the quantity, which all named scalar fields share. The 2D Range view
   follows the same rules.
+- **Empty direct measurements.** An accepted zero-point cloud or a surface with no triangles clears
+  the drawn geometry and inspection, reports the actual point/triangle counts, and installs a blank
+  render revision. For the same qualified source and resource, its camera, established view and
+  FirstFrame ranges remain available to the next drawable measurement; an explicit Reset while
+  empty fits the next drawable bounds. A different resource, an explicit Clear or a failed draw
+  does not inherit this empty-measurement preservation. This does not make an invalid derived
+  image or Range surface into a successful direct measurement.
 - **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges
   are drawn over the surface in the edge color. Wireframe draws only the lines, in the mapped colors,
   and takes precedence over edges. Both need `QRhi::NonFillPolygonMode`; a device without it draws

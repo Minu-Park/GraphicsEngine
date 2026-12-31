@@ -1617,6 +1617,15 @@ private:
     std::optional<DerivedViewReset> m_derivedViewReset;
     /** Directly supplied geometry packed by the worker is on screen. */
     bool m_directGeometryDisplayed = false;
+    /** Last installed direct measurement's existing qualified resource identity;
+     *  only used to decide whether an accepted blank keeps its view. No frame ownership. */
+    struct DisplayedDirectGeometry
+    {
+        GraphicsSourceBinding source;
+        graphics::presentation::DerivedBuildKind kind;
+        std::string resourceId;
+    };
+    std::optional<DisplayedDirectGeometry> m_displayedDirectGeometry;
 
     mutable std::mutex m_ingressMutex;
     mutable std::condition_variable m_ingressCallsChanged;

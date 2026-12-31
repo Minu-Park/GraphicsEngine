@@ -39,10 +39,15 @@ struct GraphicsViewerPreparedDrawPayload
     /** Reason of a failed packing that the user can act on, otherwise None. */
     GraphicsViewerDrawFailure failure = GraphicsViewerDrawFailure::None;
 
-    /** False when packing failed; installing such a payload clears the view. */
+    /** A superseded result can only display actual geometry, not an empty result. */
     [[nodiscard]] bool isDrawable() const noexcept
     {
-        return payload.has_value();
+        return payload && !payload->vertices.empty();
+    }
+    /** Successful direct geometry measurement with no drawn points or triangles. */
+    [[nodiscard]] bool isAcceptedEmpty() const noexcept
+    {
+        return payload && payload->isAcceptedEmpty();
     }
 };
 

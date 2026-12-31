@@ -2617,6 +2617,101 @@ private slots:
 
     // Directly supplied geometry: the worker payload equals the synchronous one, shares the
     // frame's samples for picking, and an earlier cancellation leaves nothing to install.
+    void acceptedEmptyDirectDraw_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("zero-cloud") << 0;
+        QTest::newRow("zero-surface") << 1;
+        QTest::newRow("surface-without-triangles") << 2;
+    }
+
+    void acceptedEmptyDirectDraw()
+    {
+        QFETCH(int, kind);
+        GraphicsFrameBuilder builder;
+        auto cloud = builder.addPointCloud("cloud", 0U);
+        cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.addXyz(static_cast<const float*>(nullptr));
+        auto mesh = builder.addSurface("mesh", kind == 2 ? 3U : 0U, 0U);
+        mesh->lengthUnit = GraphicsLengthUnit::Millimeter;
+        const std::array<float, 9> xyz{0,0,1, 1,0,2, 0,1,3};
+        mesh.addXyz(kind == 2 ? xyz.data() : static_cast<const float*>(nullptr));
+        mesh.addTriangles(nullptr);
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const GraphicsPointCloudHandle cloudHandle(frame.value(), *frame.value().firstPointCloud());
+        const GraphicsSurfaceHandle meshHandle(frame.value(), *frame.value().firstSurface());
+        QVERIFY(cloudHandle.isValid() && meshHandle.isValid());
+        auto empty = kind == 0 ? packDirectDraw(cloudHandle, {}, nullptr) : packDirectDraw(meshHandle, {}, nullptr);
+        QVERIFY(empty && empty->isAcceptedEmpty());
+        QVERIFY(!empty->isDrawable());
+        QVERIFY(empty->payload->vertices.empty());
+        QVERIFY(empty->payload->indices.empty());
+        QCOMPARE(empty->payload->emptyMode, ge::rhi::DrawPayload::EmptyMode::ResetView);
+        QCOMPARE(empty->pointCount, kind == 2 ? std::size_t(3) : std::size_t(0));
+        QCOMPARE(empty->triangleCount, std::size_t(0));
+        QCOMPARE(empty->failure, GraphicsViewerDrawFailure::None);
+        const std::atomic<bool> cancelled{true};
+        const auto stopped = kind == 0 ? packDirectDraw(cloudHandle, {}, &cancelled)
+                                       : packDirectDraw(meshHandle, {}, &cancelled);
+        QVERIFY(stopped && !stopped->isDrawable() && !stopped->isAcceptedEmpty());
+
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Height;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+        CloudSamples populatedCloud;
+        populatedCloud.xyz = {-1,-1,1, 1,-1,2, 0,1,3};
+        SurfaceSamples populatedMesh;
+        populatedMesh.xyz = populatedCloud.xyz;
+        populatedMesh.triangles = {0,1,2};
+        auto populated = kind == 0 ? ge::rhi::makeDrawPayload(publishedPoints(populatedCloud), 77)
+                                   : ge::rhi::makeDrawPayload(publishedPoints(populatedMesh), 77);
+        QVERIFY(populated && !populated->vertices.empty());
+        core.setPayload(std::move(*populated));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const auto pins = core.pinnedScalarRanges(kind != 0).size();
+        QVERIFY(pins > 0);
+        QCOMPARE(core.submittedInspectionRevision(), std::uint64_t(77));
+        // The Viewer has matched the resource: an empty draw is successful,
+        // contains no geometry or inspection source, and is not a view clear.
+        empty->payload->emptyMode = ge::rhi::DrawPayload::EmptyMode::PreserveView;
+        core.setPayload(std::move(*empty->payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        int retained = 0;
+        core.visitRetained([&](const ge::rhi::DrawPayload&, const ge::rhi::ScalarChannel*) { ++retained; });
+        QCOMPARE(retained, 0);
+        QCOMPARE(core.submittedInspectionRevision(), std::uint64_t(0));
+        QVERIFY(!core.inspect(QPointF(100,100), logicalSize));
+        QCOMPARE(core.pinnedScalarRanges(kind != 0).size(), pins);
+        core.setPayload({});
+        QCOMPARE(core.pinnedScalarRanges(kind != 0).size(), std::size_t(0));
+
+        // Actual blank installation follows the existing hidden-target terminal
+        // path, rather than discarding the successful conversion as stale.
+        View3DBackend backend;
+        const auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const auto slot = counters->ensureSlot("source");
+        backend.setPaintCounters(counters);
+        backend.reserveContributionSlots(counters->slotCount());
+        const auto revision = backend.allocateConversionRevision();
+        backend.submitConversion(revision, slot);
+        using State = graphics::SourceContributionTracker::TargetState;
+        const auto receipt = std::make_shared<std::vector<State>>();
+        backend.observeTarget(revision, [receipt](State state) { receipt->push_back(state); });
+        auto blank = kind == 0 ? packDirectDraw(cloudHandle, {}, nullptr) : packDirectDraw(meshHandle, {}, nullptr);
+        if (kind == 0) backend.setPointCloudPayload(std::move(blank), revision);
+        else backend.setSurfaceMeshPayload(std::move(blank), revision);
+        QTRY_COMPARE(receipt->size(), std::size_t(1));
+        QCOMPARE(receipt->front(), State::SkippedHidden);
+    }
+
     void directWorkerPackingMatchesSynchronousPayloadAndCancels()
     {
         GraphicsFrameAssembler builder;
