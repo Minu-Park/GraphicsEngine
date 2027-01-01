@@ -3261,7 +3261,7 @@ void addedResourcesFillEngineMemory()
     std::fill_n(z.data(), 16U, 2.0F);
     auto frame = builder.publish();
     assert(frame && imageBytesRef(frame.value())[3] == 4U);
-    const auto& allocation =
+    const auto allocation =
         samplesOf(frame.value(), frame.value().firstRange()->payload.z.samples).allocation();
     assert(allocation->origin() == GraphicsAllocationOrigin::Managed);
     assert(imageBytesRef(frame.value()).allocation().get() == allocation.get());
