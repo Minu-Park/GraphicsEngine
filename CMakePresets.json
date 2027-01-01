@@ -36,6 +36,23 @@
         "CMAKE_FIND_USE_PACKAGE_REGISTRY": "OFF",
         "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY": "OFF"
       }
+    },
+    {
+      "name": "ge-memory",
+      "displayName": "Headless tests with AddressSanitizer and UndefinedBehaviorSanitizer (Linux)",
+      "inherits": "ge-portable",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "binaryDir": "${sourceDir}/build/memory",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -73,6 +90,10 @@
         "GraphicsEngineFrameRecordTests",
         "GraphicsEngineFrameWireTests"
       ]
+    },
+    {
+      "name": "ge-memory",
+      "configurePreset": "ge-memory"
     }
   ],
   "testPresets": [
@@ -97,6 +118,21 @@
       "filter": {
         "include": {
           "name": "^GraphicsEngine((WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|WorkerPool|NativeSharedRegion|Backend|FrameCreation|FrameLanguageMode(17|20)First|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection|TaggedRecord|FrameRecord|FrameWire)Tests|EmbeddedPluginSdkTest)$"
+        }
+      }
+    },
+    {
+      "name": "ge-memory",
+      "configurePreset": "ge-memory",
+      "environment": {
+        "UBSAN_OPTIONS": "print_stacktrace=1"
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "exclude": {
+          "name": "^GraphicsEngineEmbeddedPluginSdkTest$"
         }
       }
     },

@@ -158,7 +158,7 @@ The validation workflow calls these platform lanes when required:
 
 | Workflow | Required coverage when affected |
 | --- | --- |
-| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, the installed frame types with a separate consumer, and native FramePlane and FrameBridge process tests |
+| [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, the installed frame types with a separate consumer, and native FramePlane and FrameBridge process tests. Linux runs the headless and process tests again with [memory checks](../operations/validation.md#memory-checks) |
 | [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, and Workbench pixels |
 
 The Viewer, its renderer and the Workbench are validated on Windows only. The hosted Linux coverage

@@ -35,6 +35,24 @@ deadline. Run the ordinary test suite separately to check native shared-allocati
 process behavior with the normal backing store.
 
 
+### Memory checks
+
+The `ge-memory` preset builds the headless tree on Linux with AddressSanitizer, which includes its
+leak check, and UndefinedBehaviorSanitizer. Any finding fails the test that caused it:
+
+```sh
+cmake --preset ge-memory
+cmake --build --preset ge-memory
+ctest --preset ge-memory
+```
+
+It runs every headless test except `GraphicsEngineEmbeddedPluginSdkTest`, which only builds and
+installs a package. The hosted Linux lane runs the same preset. The checks see only code that these
+tests run: nothing of Qt, the Viewer or its renderer. They do not look for data races or for reads
+of uninitialized memory. A test that replaces the global `operator new` must also replace its
+`std::nothrow` forms, because those of AddressSanitizer do not call the replacement.
+
+
 ### Native RHI display probe and draw-core tests (explicit opt-in)
 
 The RHI Viewer is the only 3D renderer. `GeNativeViewerValueProbe` drives the

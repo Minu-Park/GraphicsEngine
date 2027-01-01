@@ -25,6 +25,21 @@ class PortablePresetTests(unittest.TestCase):
         targets = headless.EXPECTED_TESTS - {"GraphicsEngineWorkbenchPortableCliTests", headless.PACKAGE_TEST}
         self.assertEqual(set(), targets - set(preset("buildPresets")["targets"]))
 
+    def test_memory_preset_runs_every_test_but_the_package_test(self):
+        presets = json.loads((headless.ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
+
+        def preset(kind):
+            return next(item for item in presets[kind] if item["name"] == "ge-memory")
+
+        configure = preset("configurePresets")
+        self.assertEqual("ge-portable", configure["inherits"])
+        self.assertEqual(headless.MEMORY_BUILD, headless.ROOT / configure["binaryDir"].split("/", 1)[1])
+        for language in ("C", "CXX"):
+            self.assertEqual(headless.MEMORY_FLAGS, configure["cacheVariables"][f"CMAKE_{language}_FLAGS"])
+        # Without a target list the preset builds every test.
+        self.assertNotIn("targets", preset("buildPresets"))
+        self.assertEqual({"exclude": {"name": f"^{headless.PACKAGE_TEST}$"}}, preset("testPresets")["filter"])
+
 
 if __name__ == "__main__":
     unittest.main()
