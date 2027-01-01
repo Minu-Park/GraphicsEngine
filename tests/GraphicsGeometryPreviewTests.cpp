@@ -133,6 +133,47 @@ private slots:
         QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), {}, &cancelled).failure == GraphicsGeometryPreviewError::Cancelled);
     }
 
+    void publishedEmptyGeometryReportsEmpty_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("empty-cloud") << 0;
+        QTest::newRow("empty-surface") << 1;
+        QTest::newRow("vertices-only-surface") << 2;
+    }
+
+    void publishedEmptyGeometryReportsEmpty()
+    {
+        QFETCH(int, kind);
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        builder.addPointCloud("emptyCloud", PointCloudData{});
+        builder.addSurface("emptySurface", SurfaceMeshData{});
+        SurfaceMeshData noTriangles;
+        noTriangles.pointCount = 3;
+        const std::array<float, 9> xyz{0, 0, 0, 1, 0, 1, 0, 1, 2};
+        GraphicsResourceSamples samples(builder, "verticesOnly", {}, noTriangles);
+        samples.addXyz(builder.copy(xyz.data(), xyz.size()).value(), noTriangles);
+        builder.addSurface("verticesOnly", std::move(noTriangles));
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const auto& value = frame.value();
+        QCOMPARE(value.pointClouds().size(), std::size_t(1));
+        QCOMPARE(value.surfaces().size(), std::size_t(2));
+        QCOMPARE(value.surfaces()[1].payload.pointCount, std::size_t(3));
+        QCOMPARE(value.surfaces()[1].payload.triangleCount, std::size_t(0));
+        const GraphicsPointCloudHandle cloud(value, value.pointClouds().front());
+        const GraphicsSurfaceHandle emptyMesh(value, value.surfaces()[0]);
+        const GraphicsSurfaceHandle verticesOnly(value, value.surfaces()[1]);
+        QVERIFY(cloud.isValid());
+        QVERIFY(emptyMesh.isValid());
+        QVERIFY(verticesOnly.isValid());
+        const auto result = kind == 0 ? makeGraphicsGeometryPreview(cloud, {})
+            : kind == 1 ? makeGraphicsGeometryPreview(emptyMesh, {})
+                        : makeGraphicsGeometryPreview(verticesOnly, {});
+        QCOMPARE(result.failure, GraphicsGeometryPreviewError::EmptyGeometry);
+        QVERIFY(result.preview.image.isNull());
+        QVERIFY(!result.preview.error.isEmpty());
+    }
+
     void singlePointUsesUnitSpacing()
     {
         CloudSamples cloud;
