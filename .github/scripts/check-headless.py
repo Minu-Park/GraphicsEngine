@@ -47,6 +47,18 @@ EXPECTED_TESTS = {PACKAGE_TEST} | {
         "FrameWire",
     )
 }
+# The memory checks also run these. The portable lane does not require them.
+MEMORY_TESTS = (EXPECTED_TESTS - {PACKAGE_TEST}) | PROCESS_TESTS | {
+    "GraphicsEngineBackendZeroAllocTests",
+    "GraphicsEngineFieldTests",
+    "GraphicsEngineFrameBuilderContractTests",
+    "GraphicsEngineFrameContractCompileTests",
+    "GraphicsEngineFrameEditingTests",
+    "GraphicsEngineRangeReaderTests",
+    "GraphicsEngineSampleChannelTests",
+    "GraphicsEngineWorkerPoolTests",
+    "GraphicsFrameSliceTests",
+}
 
 
 def run(*command):
@@ -124,8 +136,8 @@ def check_memory(proof):
     report = proof / "memory.xml"
     run("ctest", "--preset", "ge-memory", "--no-tests=error", "--output-junit", str(report))
     # The package test only builds and installs, without the flags of this tree.
-    check_results(report, (EXPECTED_TESTS | PROCESS_TESTS) - {PACKAGE_TEST})
-    print("Passed the headless tests with memory checks", flush=True)
+    check_results(report, MEMORY_TESTS)
+    print(f"Passed {len(MEMORY_TESTS)} required tests with memory checks", flush=True)
 
 
 def main():
