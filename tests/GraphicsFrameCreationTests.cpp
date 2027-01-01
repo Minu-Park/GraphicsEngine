@@ -40,6 +40,15 @@ void* allocate(const std::size_t size)
 
 void* operator new(const std::size_t size) { return allocate(size); }
 void* operator new[](const std::size_t size) { return allocate(size); }
+// The library forms call the two above, but those of AddressSanitizer do not.
+void* operator new(const std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return allocate(size); } catch (const std::bad_alloc&) { return nullptr; }
+}
+void* operator new[](const std::size_t size, const std::nothrow_t&) noexcept
+{
+    return ::operator new(size, std::nothrow);
+}
 void operator delete(void* const memory) noexcept { std::free(memory); }
 void operator delete[](void* const memory) noexcept { std::free(memory); }
 void operator delete(void* const memory, std::size_t) noexcept { std::free(memory); }

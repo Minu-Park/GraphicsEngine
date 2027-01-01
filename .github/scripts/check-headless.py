@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build" / "portable"
+MEMORY_BUILD = ROOT / "build" / "memory"
+MEMORY_FLAGS = "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 NATIVE_FRAMEPLANE_TARGET = "GraphicsEngineNativeFramePlaneProcessTests"
 FRAMEBRIDGE_TARGET = "GraphicsEngineFrameBridgeTests"
 PROCESS_TESTS = {
@@ -45,6 +47,18 @@ EXPECTED_TESTS = {PACKAGE_TEST} | {
         "FrameWire",
     )
 }
+# The memory checks also run these. The portable lane does not require them.
+MEMORY_TESTS = (EXPECTED_TESTS - {PACKAGE_TEST}) | PROCESS_TESTS | {
+    "GraphicsEngineBackendZeroAllocTests",
+    "GraphicsEngineFieldTests",
+    "GraphicsEngineFrameBuilderContractTests",
+    "GraphicsEngineFrameContractCompileTests",
+    "GraphicsEngineFrameEditingTests",
+    "GraphicsEngineRangeReaderTests",
+    "GraphicsEngineSampleChannelTests",
+    "GraphicsEngineWorkerPoolTests",
+    "GraphicsFrameSliceTests",
+}
 
 
 def run(*command):
@@ -52,7 +66,7 @@ def run(*command):
     subprocess.run(command, cwd=ROOT, check=True)
 
 
-def check_configuration():
+def check_configuration(build=BUILD, extra=None):
     required = {
         "GRAPHICSENGINE_PROFILE": "HEADLESS",
         "GRAPHICSENGINE_BUILD_RENDERER": "OFF",
@@ -60,9 +74,10 @@ def check_configuration():
         "GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE": "ON",
         "GRAPHICSENGINE_BUILD_TESTS": "ON",
         **{f"CMAKE_DISABLE_FIND_PACKAGE_{package}": "ON" for package in ("Qt5", "Qt6", "VTK")},
+        **(extra or {}),
     }
     cache = {}
-    for line in (BUILD / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
+    for line in (build / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith(("#", "//")) and "=" in line:
             key, value = line.split("=", 1)
             cache[key.split(":", 1)[0]] = value
@@ -113,6 +128,18 @@ def check_native_processes(proof, *, windows):
     print(f"Passed {len(PROCESS_TESTS)} required native process tests", flush=True)
 
 
+def check_memory(proof):
+    """Run the same tests, and the remaining ones without Qt, with memory and undefined behavior checks."""
+    run("cmake", "--preset", "ge-memory")
+    check_configuration(MEMORY_BUILD, {"CMAKE_C_FLAGS": MEMORY_FLAGS, "CMAKE_CXX_FLAGS": MEMORY_FLAGS})
+    run("cmake", "--build", "--preset", "ge-memory")
+    report = proof / "memory.xml"
+    run("ctest", "--preset", "ge-memory", "--no-tests=error", "--output-junit", str(report))
+    # The package test only builds and installs, without the flags of this tree.
+    check_results(report, MEMORY_TESTS)
+    print(f"Passed {len(MEMORY_TESTS)} required tests with memory checks", flush=True)
+
+
 def main():
     windows = os.name == "nt"
     run("cmake", "--preset", "ge-portable", "-DGRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE=ON")
@@ -125,6 +152,8 @@ def main():
         run("ctest", "--preset", "ge-portable", "--no-tests=error", "--output-junit", str(report))
         check_results(report)
         check_native_processes(proof, windows=windows)
+        if not windows:
+            check_memory(proof)
 
 
 if __name__ == "__main__":
