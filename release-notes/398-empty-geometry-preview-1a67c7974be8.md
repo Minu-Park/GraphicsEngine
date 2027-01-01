@@ -1,0 +1,1 @@
+- Report an empty geometry preview when a device publishes no points or no mesh triangles, instead of reporting invalid coordinates or a failed projection.

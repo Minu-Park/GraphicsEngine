@@ -148,6 +148,13 @@ int planeAxis(Plane plane, int slot) {
     return axes[static_cast<int>(plane)][slot];
 }
 
+// A producer can publish a valid observation with no drawable geometry.
+bool hasGeometrySamples(const PointCloudData& cloud) noexcept { return cloud.pointCount != 0U; }
+bool hasGeometrySamples(const SurfaceMeshData& mesh) noexcept
+{
+    return mesh.pointCount != 0U && mesh.triangleCount != 0U;
+}
+
 template <typename Geometry>
 GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const GraphicsGeometryPreviewOptions& options,
     const std::atomic_bool* cancelled) {
@@ -159,7 +166,7 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     if (options.maximumDimension < 0 || options.maximumDimension > 2048) {
         result.failure = GraphicsGeometryPreviewError::InvalidArgument; error = "Invalid preview dimension."; return result;
     }
-    if (!geometry.isValid()) {
+    if (!geometry.isValid() || !hasGeometrySamples(*geometry)) {
         result.failure = GraphicsGeometryPreviewError::EmptyGeometry; error = "The geometry is empty or inconsistent."; return result;
     }
     projection.unit = geometry->lengthUnit;
