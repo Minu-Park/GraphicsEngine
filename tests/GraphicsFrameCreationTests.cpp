@@ -805,6 +805,7 @@ void imagesOfUnknownFormatsAreKept()
         assert(frame.images().size() == 1U && frame.sourceComponents().size() == 1U);
         const GraphicsImage& image = frame.images()[0].payload;
         assert(image.width == 4 && image.height == 3 && image.channels[0] && !image.channels[1]);
+        assert(image.channelsUnknown);
         const auto& source = frame.sourceComponents()[0].payload;
         assert(source.layout.format->authority == expected.authority && source.layout.format->code == expected.code);
         assert(source.layout.parts[0].raster->rowStrideBits == stride * 8U);
@@ -856,6 +857,20 @@ void imagesOfUnknownFormatsAreKept()
             const auto frame = published(builder);
             (void)check(frame, expected, expected.rowBytes);
         }
+    }
+    // A producer that names another channel after addImage() means that channel. What it names must be known to count.
+    for (const bool known : {true, false})
+    {
+        GraphicsFrameBuilder builder;
+        const auto image = builder.addImage("image", {bytes.data(), 4, 3, static_cast<Format>(0x0118FFFFU)});
+        const auto other = builder.addImage("other", {bytes.data(), 4, 3, known ? Format::RGB8 : static_cast<Format>(0x0118FFFEU)});
+        assert(image->channelsUnknown && other->channelsUnknown != known);
+        image->channels[0] = other->channels[0];
+        const auto frame = published(builder);
+        const auto& changed = frame.images()[0].payload;
+        assert(changed.channels[0].componentId == "other.samples" && !changed.channels[1]);
+        assert(changed.channelsUnknown != known);
+        if (known) assert(frame.read(changed.channels[0]).value(1, 0) == 4.0);
     }
     // The code needs no pixel size if the producer states the stride.
     {

@@ -59,6 +59,7 @@ struct Format
     std::string_view mosaic;
 };
 
+// Earlier versions published every frame with a format that is added here, so a new entry must not make a reader refuse one.
 inline constexpr Format kGigeVision[] = {
     {0x010C0004U, "M", Type::Unsigned, 10, 12, 1, 1, 0, Packing::GigePairs, ""}, // Mono10Packed
     {0x010C0006U, "M", Type::Unsigned, 12, 12, 1, 1, 0, Packing::GigePairs, ""}, // Mono12Packed
@@ -699,6 +700,13 @@ namespace graphics_frame_detail
     return component.format || component.standardLayoutFormat || component.parts.front().format
             || component.parts.front().standardLayoutFormat
         ? 1U : 0U;
+}
+
+/** Whether the component has channels that this version cannot name, because it does not know the reported format. */
+[[nodiscard]] inline bool hasUnknownChannels(const GraphicsSampleComponentLayout& component) noexcept
+{
+    return !component.parts.empty() && component.parts.front().kind != GraphicsSampleStorageKind::Encoded
+        && component.channels.empty() && describedFormat(component) == nullptr;
 }
 
 /** What a channel holds. Looked up without a channel layout, so that publishing a frame allocates nothing. */

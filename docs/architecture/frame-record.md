@@ -30,8 +30,7 @@ These rules permit additive tagged fields without changing the record syntax:
 Skipping an unknown field is a property of the tagged syntax, not a promise that an older reader
 understands every new resource interpretation. Optional information may be skipped when the remaining
 resource retains its meaning. A reader must support a new mode or encoding when that information is
-required to interpret the resource. See the matched SDK requirement for affine Range geometry in
-[frame creation](frame.md#creating-frames).
+required to interpret the resource. [Later versions](#later-versions) lists what a reader does with a value that it does not know.
 
 One function describes a type for both directions, so a writer and a reader cannot disagree. A number that does not fit
 the type of its field, a wrong size, a wrong order or a cut record is refused.
@@ -46,7 +45,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 derived source reference (list), 10 raster coverage (optional) |
-| Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits, 24 physical grid (optional), 25 physical grid reference id (only with grid) |
+| Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits, 24 physical grid (optional), 25 physical grid reference id (only with grid), 26 channels unknown |
 | Physical image grid | 1 origin, 2 column step, 3 row step (two doubles each), 4 explicit length unit (required optional subrecord) |
 | Physical image grid length unit | 1 positive local code (1 mm, 2 µm, 3 nm); missing, zero or unknown is refused |
 | Color description | 1 matrix, 2 range, 3 position of chroma |
@@ -89,16 +88,16 @@ ordinal is zero. The record is required when the grid is present. The independen
 cleared if the grid is absent, including orphan text that could not otherwise be decoded. An explicitly present
 grid's reference follows the ordinary text rules. The selected grid's numeric basis is validated in the same
 way as publication. A tagged reader that does not understand fields 24 and 25 can skip them, but that syntax alone does not
-promise interpretation or lossless rewriting of the grid. All participants of the pre-release 1.0 contract
-are built from the same final SDK; the existing FramePlane generation stays unchanged.
+promise interpretation or lossless rewriting of the grid. Every version from 1.0.0 understands both fields.
+Field 26 tells that channel 0, which field 18 names, stands for all channels of a format that the writer did not know. A
+reader that knows the format names them, as [images](frame.md#images) describes.
 The Range coordinate mode 3 (`AffinePhysical`) uses fields 25 and 26 together with the
 X/Y scales and offsets, and a consumer must understand that complete basis.
 
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
 component and 256 attributes in a list. A raster coverage report has at most 256 regions; absent report is distinct from
 an explicit complete report or an explicit empty region list (all Unknown). A reported region describes measurement
-coverage, not numerical validity or raw sample extent. A matching coverage-aware reader is required to preserve the
-new semantics; pre-release integration must not silently drop the optional field. The layout contains no pointer or storage address. The ordered sample span
+coverage, not numerical validity or raw sample extent. Every version from 1.0.0 reads and keeps the report. The layout contains no pointer or storage address. The ordered sample span
 length, not the format code or reported geometry, is the actual readable byte extent. Source identifiers and
 reported zero values remain distinct from absent facts, including optional
 reported pixel-format identity. A documented standard physical layout is a
@@ -145,11 +144,8 @@ descriptors. A refused record publishes nothing and returns its content.
 
 GFD files use their own aligned, streamed container for frame resources (without transport-wide typed-resource limits).
 Source component layout records and source relation records use the same descriptor codec as FrameRecord, so their meaning
-does not depend on the container. The original-layout/typed-relation shape is introduced in the coordinated pre-release
-FramePlane protocol generation 8 and class retirement in generation 9. Generation 10 adds explicit raster
-coverage metadata. Calibrated standalone image grids are part of the finalized pre-release 1.0 contract,
-with no new FramePlane version; every participant uses the same final SDK. The additive fields do not
-change the GFR2/GFR3 envelope; the GFR3 magic still selects coverage records. The existing literal file
-fixtures remain unchanged. The Range-backed height view is not a serialized resource, since its owning
+does not depend on the container. SDK 1.0.0 uses FramePlane protocol generation 10. An additive field, such as the grid
+of an image, needs no new generation and does not change the GFR2/GFR3 envelope; the GFR3 magic selects coverage
+records. The Range-backed height view is not a serialized resource, since its owning
 Range and original field already cross the record.
 See [FramePlane](frame-plane.md) and [file I/O](../features/file-io.md).

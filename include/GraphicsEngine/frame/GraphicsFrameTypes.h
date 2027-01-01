@@ -759,6 +759,8 @@ private:
     /** Why the bits that the sensor delivers contradict the channels of an image, or null. */
     [[nodiscard]] const char* significantBitsProblem(const GraphicsImage& image) const noexcept
     {
+        // Nothing is known about the channels, also if a later version knows the format.
+        if (image.channelsUnknown) return nullptr;
         unsigned bits = 0U;
         for (const auto& reference : image.channels)
             if (reference) bits = (std::max)(bits, channelBits(componentOf(reference)->layout, reference.channel));
@@ -1060,6 +1062,41 @@ public:
             if (!image.payload.physicalGrid) image.payload.physicalGridReferenceId.clear();
     }
 
+    /**
+     * Names the channels of images that an earlier version stored without knowing their format. Called for content that was
+     * read. An image whose channels do not make up a picture stays as it is: kept, but not shown.
+     */
+    void nameUnknownChannels()
+    {
+        for (auto& resource : images)
+        {
+            auto& image = resource.payload;
+            if (!image.channelsUnknown || payloadProblem(image) != nullptr || !nameAllChannels(image)) continue;
+            image.channelsUnknown = false;
+            // The producer could not know that its report contradicts the format.
+            if (significantBitsProblem(image) != nullptr) image.significantBits = 0U;
+        }
+    }
+
+    /**
+     * Clears the mark of an image whose producer chose other channels after addImage(). In a new frame the mark cannot belong
+     * to channels that this version knows.
+     */
+    void forgetUnknownChannels()
+    {
+        for (auto& resource : images)
+        {
+            auto& image = resource.payload;
+            if (!image.channelsUnknown) continue;
+            if (payloadProblem(image) == nullptr)
+            {
+                if (!nameAllChannels(image)) continue;
+                for (std::size_t i = 1U; i < image.channels.size(); ++i) image.channels[i] = {};
+            }
+            image.channelsUnknown = false;
+        }
+    }
+
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {
@@ -1074,6 +1111,23 @@ public:
     }
 
 private:
+    /** Lets an image name all channels of the component of its first one, if they are known and make up a picture. */
+    [[nodiscard]] bool nameAllChannels(GraphicsImage& image) const
+    {
+        const auto* const component = componentOf(image.channels[0U]);
+        if (component == nullptr || hasUnknownChannels(component->layout)) return false;
+        const std::size_t count = channelCount(component->layout);
+        if (count == 0U || count > image.channels.size()) return false;
+        for (std::size_t i = 1U; i < count; ++i)
+        {
+            image.channels[i].componentId = image.channels[0U].componentId;
+            image.channels[i].channel = static_cast<std::uint32_t>(i);
+        }
+        if (colorsProblem(image) == nullptr) return true;
+        for (std::size_t i = 1U; i < count; ++i) image.channels[i] = {};
+        return false;
+    }
+
     template <typename Payload, typename Value>
     static void append(GraphicsResourceList<Payload>& resources, const std::string_view id, Value&& value,
                        const std::string_view displayName, const std::string_view groupId,

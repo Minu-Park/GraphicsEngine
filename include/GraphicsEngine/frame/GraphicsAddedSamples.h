@@ -85,6 +85,7 @@ inline const char* referToAllChannels(const GraphicsSampleComponentResource& com
         image.channels[i].componentId = component.descriptor.id;
         image.channels[i].channel = static_cast<std::uint32_t>(i);
     }
+    image.channelsUnknown = hasUnknownChannels(component.payload.layout);
     return nullptr;
 }
 

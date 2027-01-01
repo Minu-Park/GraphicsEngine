@@ -14,7 +14,7 @@ somebody saves.
 
 - `GraphicsFrame`: the Qt-free authoritative payload containing identified collections of `GraphicsImage`, `RangeFrame`, `PointCloudData`, `SurfaceMeshData`, and original `GraphicsSampleComponent` resources, resource-local views, registration/group relationships, and shared metadata.
 - Frame content ownership: `GraphicsFrameContentPool` (header-only Core with no frame record or IPC dependency) is a bounded, thread-safe slot pool of `GraphicsFrameContent`. Each content it hands out is owned by a `std::allocate_shared` control block placed inside its slot; the control block's allocator holds the pool, so the pool outlives every outstanding frame, and the slot returns to the free list only when the control block is deallocated. The last frame reference, on any thread, calls `GraphicsFrameContent::reset()`, which drops every span, view, relationship and metadata value while keeping constructed elements and string capacity. A `GraphicsFrameContext` carries an optional pool owned by its source: the Local context and each `GraphicsLocalFrameContextSource` own pools of `kLocalContentPoolCapacity` (8) slots, a frame-plane producer session owns one pool of its granted credit count plus two slots shared by `context()` and `frameSource()`, and the host and reader sessions decode into bounded session pools. `GraphicsFrameAssembler` takes its content from the context's pool on first use and `publish()` hands it to the frame without allocating. A context without a pool, or with an exhausted pool, takes a heap content instead; that fallback is never a failure and is counted in `Stats::fallbacks`, `GraphicsFrameContentPool::unpooledAllocations()` (per binary module on Windows), `GraphicsLocalFrameContextSource::contentPoolStats()`, and `GraphicsFramePlaneStats::contentPoolFallbacks`. The assembler keeps up to four reserved allocations inline and records any further ones in `GraphicsFrameContent::reservedRecords`, a reusable list that rides in the pooled slot (cleared at publish, abort and reset, never copied by `revise()`), so a steady frame with any number of reserves, such as a Camera Stereo frame, allocates nothing once the slot is warm. Each `GraphicsProducer::context()` owns a pool of `kLocalContentPoolCapacity` (8) slots, the Local rule, because a Managed producer is bounded by bytes rather than slots or credits; the pool moves with the producer and outlives it while frames are outstanding.
-- Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed for reuse, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. Canonical source slots may retain cleared identity string capacity internally; inserting a default source or a source with an absent report exposes no reported identity. A retained published frame keeps its own metadata and spans. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The `add*()` calls of the assembler and the content take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. Metadata that is assigned to `metadata()` reuses its strings in the same way. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload such as `GraphicsRangeFrameWriter::takeFrame()`.
+- Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed for reuse, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. Canonical source slots may retain cleared identity string capacity internally; inserting a default source or a source with an absent report exposes no reported identity. A retained published frame keeps its own metadata and spans. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The `add*()` calls of the assembler and the content take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. Metadata that is assigned to `metadata()` reuses its strings in the same way. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload.
 
 ## Creating frames
 
@@ -24,9 +24,9 @@ include for the frame types. The rules that a producer sees are in [the API desi
 - `GraphicsFrameBuilder` is the public class. It calculates sizes and offsets and leaves
   storage and publication to `GraphicsFrameAssembler`, which places samples through
   `reserve<T>()`, `copy()`, `adopt()` and `borrow()`.
-- Names that no consumer needs are in the namespaces `graphics_frame_detail`, `graphics_channel_table` and
-  `graphics_channel_detail`, which can change in any version: the assembler,
-  allocations, contexts, content pools, write regions and layout planning. GraphicsEngine
+- Names that no consumer needs are in the namespaces `graphics_frame_detail`, `graphics_channel_table`,
+  `graphics_channel_detail` and `graphics_format_detail`, which can change in any version: the
+  assembler, allocations, contexts, content pools, write regions, layout planning and the tables of formats. GraphicsEngine
   code and a host that supplies frame memory include `src/engine/GraphicsFrameInternals.h`,
   which brings them into the global namespace and is not installed.
 - `GraphicsFrameContextSource::beginFrame()` and `contentPool()` are private virtual
@@ -80,16 +80,10 @@ include for the frame types. The rules that a producer sees are in [the API desi
   origin/basis coefficients on `RangeFrame` give physical XY of every original
   row-major sample, with no extra X/Y spans, sample allocation or copy. Z,
   validity, auxiliary fields, source relationships and storage accounting keep
-  their existing meaning. Producers and consumers of the
-  new mode must use the exact matched source SDK and engine core and understand
-  its basis rather than treat it as a diagonal grid. The source-compatible
-  addition of two members changes the C++ layout; an older compiled SDK consumer
-  is not an affine-compatible consumer. This pre-release contract extension
-  does not change the numerical frame transport generation or imply mixed-version
-  compatibility. Before an embedding application enables affine input, rebuild
-  its host, workers, and every producer plugin against the exact accepted SDK,
-  and separately verify its display/API descriptions and any script input and
-  output projections preserve both basis vectors and the source length unit.
+  their existing meaning. A consumer must
+  understand the basis rather than treat it as a diagonal grid. Before an embedding
+  application enables affine input, verify that its display and API descriptions and any
+  script input and output projections preserve both basis vectors and the source length unit.
   Geometry-engine acceptance alone is not that integration acceptance.
 - `addZ(samples)` and the same form of the other calls describe existing samples: dense numbers
   of this computer, row by row. They must stay readable until publication. Samples that are
@@ -132,6 +126,11 @@ builder.addImage("image", original);                                            
   the producer. The reader of the image tells why it cannot read it, and a later version can. The size of a row follows
   from the code, whose bits 16 to 23 state the bits of a pixel in both standards. Padding is not removed. Only the code 0
   is refused, and so is a component that reports no format at all.
+- Such an image names channel 0 and sets `channelsUnknown`, because this version cannot know how many channels there are. A
+  version that knows the format names all of them when it reads the record or the file, and drops a `significantBits` that
+  contradicts the format. If the channels do not make up a picture, the image keeps the mark and is not shown. Without the
+  mark channel 0 means that channel only. `addImage()` sets the mark, and a producer that then names a known channel itself
+  needs to do nothing more.
 - `GraphicsImageSource::byteOrder` states the order of the bytes of samples in words. Unspecified means the order of this
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.
@@ -434,8 +433,7 @@ and stay under `src/`.
 These types are C++ of one build. Modules that were built apart, such as a plugin and its host, do not pass them to each
 other, not even in one process: a frame crosses as a [frame record](frame-record.md), and the samples stay where they
 are. This separates the C++ layout of each build from the transported representation, but it does not guarantee
-that an older reader supports newly defined frame semantics. See [frame record](frame-record.md#tagged-records)
-and the exact matched SDK requirement for the pre-release affine mode in [frame creation](#creating-frames).
+that an older reader supports newly defined frame semantics. See [later versions](frame-record.md#later-versions).
 From 1.0.0 the following stays within a major version:
 
 - Source that uses the public names keeps compiling. A new member of a structure is therefore appended.
@@ -444,6 +442,9 @@ From 1.0.0 the following stays within a major version:
   and never only a new field. An older reader skips a field that it does not know, but it does not read samples whose
   enumerator it does not know. See [later versions](frame-record.md#later-versions).
 - Declared channels of a source component keep their meaning when the table of standard formats grows.
+- A format that is added to the table must not make a reader refuse a frame. An earlier version accepted every frame with
+  it, because it could not check what it did not know. The new version drops a report that contradicts the entry, and tells
+  what it cannot read. An image with `channelsUnknown` already works this way.
 - `publish()` and the readers of records and files accept everything that an earlier 1.x version accepted. A rule can
   be dropped, but a new one would refuse the frames of a released producer and the files that it saved. A rule that is
   dropped helps a producer only when it is built again, because the builder is compiled into it.
