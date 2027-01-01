@@ -329,8 +329,9 @@ void nothingMeasuredIsAResult()
                const auto empty = refused.addPointCloud("empty", 0U);
                empty->x = measured->x;
            }) == "point-cloud resource=empty: a field refers to a channel of another size");
+    // The builder reads its input when it publishes, so the indices outlive the callback.
+    const std::array<std::uint32_t, 3> triangle{0, 1, 2};
     assert(reason([&](GraphicsFrameBuilder& refused) {
-               const std::array<std::uint32_t, 3> triangle{0, 1, 2};
                refused.addSurface("mesh", 0U, 1U).addTriangles(triangle.data());
            }) == "surface resource=mesh: a triangle refers to a point that does not exist");
     assert(reason([](GraphicsFrameBuilder& refused) { (void)refused.addPointCloud("cloud", 0U).addScalarField<float>(""); })
