@@ -1827,6 +1827,76 @@ void smallFrameHasFewBytes()
     assert(errorOf(smallRecord(), storage) == GraphicsFrameError::NoError);
 }
 
+/**
+ * A version that knows a format reads the image of one that did not. The record is the same except for the code of the
+ * format, which stands for the version of the reader.
+ */
+void imageOfAFormatThatALaterVersionKnows()
+{
+    constexpr std::int64_t kUnknown = 0x0220FFFF;
+    constexpr std::int64_t kRgb10p32 = 0x0220001D;
+    constexpr std::int64_t kCoordinatesAc8 = 0x021000B4;
+    const Storage storage;
+    const std::uint32_t pixel = 100U | 500U << 10U | 900U << 20U;
+    (void)storage.put<std::uint32_t>(0U, 0U, {pixel, pixel});
+    const auto frameRecord = [](const std::int64_t code, const int significantBits, const Bytes& mark) {
+        const Bytes extent = record(4U, {number(1U, 2), record(2U, {number(1U, 1)})});
+        const Bytes layout = join({
+            number(1U, 1), record(2U, {text(1U, "PFNC"), number(2U, code)}), extent,
+            record(6U, {extent, record(5U, {record(2U, {number(1U, 64)})}), number(7U, 1)})});
+        return join({
+            record(16U, {text(1U, "i"), number(16U, 2), number(17U, 1), record(18U, {text(1U, "original")}),
+                         significantBits != 0 ? number(23U, significantBits) : Bytes{}, mark}),
+            record(20U, {text(1U, "original"), field(16U, layout), record(17U, {place(1U, 0, 0, 8)})})});
+    };
+    const Bytes mark = number(26U, 1);
+
+    // What the producer stores. 12 bits are accepted, because nothing contradicts them yet.
+    for (const int bits : {0, 10, 12})
+    {
+        const Bytes stored = frameRecord(kUnknown, bits, mark);
+        assert(errorOf(stored, storage) == GraphicsFrameError::NoError);
+        const GraphicsFrame kept = read(stored, storage).value();
+        assert(kept.firstImage()->payload.channelsUnknown && !kept.firstImage()->payload.channels[1]);
+        assert(!GraphicsImageReader(GraphicsImageHandle(kept, *kept.firstImage())).isValid());
+        assert(write(kept, storage) == stored);
+
+        const Bytes later = frameRecord(kRgb10p32, bits, mark);
+        assert(errorOf(later, storage) == GraphicsFrameError::NoError);
+        const GraphicsFrame frame = read(later, storage).value();
+        const GraphicsImage& image = frame.firstImage()->payload;
+        assert(!image.channelsUnknown && image.significantBits == (bits == 12 ? 0 : bits));
+        const double expected[] = {100.0, 500.0, 900.0};
+        for (std::size_t channel = 0U; channel < 3U; ++channel)
+            assert(frame.read(image.channels[channel]).value(1, 0) == expected[channel]);
+        assert(!image.channels[3] && GraphicsImageReader(GraphicsImageHandle(frame, *frame.firstImage())).isValid());
+        // The names of the channels are stored from now on.
+        const GraphicsFrame again = read(write(frame, storage), storage).value();
+        assert(again.firstImage()->payload.channels == image.channels && !again.firstImage()->payload.channelsUnknown);
+    }
+
+    // Channels that do not make up a picture stay unnamed. One of them alone would show a wrong picture.
+    const Bytes noPicture = frameRecord(kCoordinatesAc8, 12, mark);
+    assert(errorOf(noPicture, storage) == GraphicsFrameError::NoError);
+    const GraphicsFrame kept = read(noPicture, storage).value();
+    assert(kept.firstImage()->payload.channelsUnknown && !kept.firstImage()->payload.channels[1]);
+    assert(!GraphicsImageReader(GraphicsImageHandle(kept, *kept.firstImage())).isValid());
+    assert(write(kept, storage) == noPicture);
+
+    // An image without the mark means the one channel that it names, also in a record from before the mark existed.
+    const GraphicsFrame red = read(frameRecord(kRgb10p32, 10, {}), storage).value();
+    assert(!red.firstImage()->payload.channelsUnknown && !red.firstImage()->payload.channels[1]);
+    assert(red.read(red.firstImage()->payload.channels[0]).value(0, 0) == 100.0);
+    assert(errorOf(frameRecord(kUnknown, 12, {}), storage) == GraphicsFrameError::NoError);
+
+    assert(errorOf(frameRecord(kUnknown, 0, number(26U, 2)), storage) == GraphicsFrameError::InvalidInput);
+    const Bytes twoChannels = join({
+        record(16U, {text(1U, "i"), number(16U, 1), number(17U, 1), record(18U, {text(1U, "i.samples")}),
+                     record(19U, {text(1U, "i.samples"), number(2U, 1)}), mark}),
+        mono8SourceRecord("i.samples", 1, 1, 0, 0, 1)});
+    assert(errorOf(twoChannels, storage) == GraphicsFrameError::InvalidInput);
+}
+
 /** A record of a later version gives the frame that this version knows. */
 void laterFieldsAreSkipped()
 {
@@ -1837,7 +1907,7 @@ void laterFieldsAreSkipped()
         // unassigned tag between the descriptor and payload fields,
         // preserving the record's ascending tag order.
         text(1U, "i"), record(7U, {number(3U, 1), later(14U)}), later(12U),
-        number(16U, 1), number(17U, 1), record(18U, {text(1U, "i.samples")}), later(26U)});
+        number(16U, 1), number(17U, 1), record(18U, {text(1U, "i.samples")}), later(27U)});
     const Bytes source = mono8SourceRecord("i.samples", 1, 1, 0, 0, 1);
     const Bytes bytes = join({
         record(5U, {text(1U, "Gain"), reals(5U, {2.0}), later(7U)}), later(8U), image, source,
@@ -2519,6 +2589,7 @@ int main(int argc, char** argv)
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();
     laterFieldsAreSkipped();
+    imageOfAFormatThatALaterVersionKnows();
     unreportedFactsStayUnreported();
     contradictingNumbersAreRefused();
     damagedRecordsAreRefused();

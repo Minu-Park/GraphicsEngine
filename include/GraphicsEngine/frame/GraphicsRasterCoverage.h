@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsRasterCoverage.h
- * @brief Proposed semantic coverage of a single known logical raster grid.
+ * @brief Semantic coverage of a single known logical raster grid.
  *
  * A coverage value does not describe physical bytes, numerical validity,
  * admission, or a decoder. The owning resource supplies the grid and identity.

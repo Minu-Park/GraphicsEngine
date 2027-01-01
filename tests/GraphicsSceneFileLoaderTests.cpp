@@ -1279,6 +1279,7 @@ private slots:
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdExtendedGoldenSceneLoadsLiteralContent();
     void gfdCalibratedImageGoldenAndRoundTrip();
+    void gfdNamesTheChannelsOfAFormatThatItsWriterDidNotKnow();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdRasterCoverageRoundTrip();
@@ -4031,6 +4032,40 @@ void GraphicsSceneFileLoaderTests::gfdCalibratedImageGoldenAndRoundTrip()
     QVERIFY2(oldReopened.succeeded(),qPrintable(oldReopened.diagnostic));
     QVERIFY(oldReopened.frame.firstImage()->payload.physicalGrid);
     QCOMPARE(oldReopened.frame.firstImage()->payload.physicalGrid->lengthUnit,GraphicsLengthUnit::Millimeter);
+}
+
+void GraphicsSceneFileLoaderTests::gfdNamesTheChannelsOfAFormatThatItsWriterDidNotKnow()
+{
+    const auto unknown = static_cast<GraphicsPixelFormat>(0x0220FFFFU);
+    const std::uint32_t pixel = 100U | 500U << 10U | 900U << 20U;
+    GraphicsFrameBuilder builder;
+    (void)builder.addImage("image", {&pixel, 1, 1, unknown});
+    const auto frame = builder.publish().value();
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, temp.filePath("unknown.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto kept = GraphicsSceneFileIO::loadGraphicsFrame(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(kept.succeeded(), qPrintable(kept.diagnostic));
+    QVERIFY(kept.frame.firstImage()->payload.channelsUnknown);
+
+    // The same file for a reader that knows the format: only the code differs.
+    QFile file(saved.filePath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QByteArray bytes = file.readAll();
+    file.close();
+    const QByteArray code = QByteArray::fromHex("ffff200200000000");
+    QCOMPARE(bytes.count(code), 1);
+    bytes.replace(code, QByteArray::fromHex("1d00200200000000"));
+    QBuffer input(&bytes);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto later = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+    QVERIFY2(later.succeeded(), qPrintable(later.diagnostic));
+    const auto& image = later.frame.firstImage()->payload;
+    QVERIFY(!image.channelsUnknown && !image.channels[3]);
+    QVERIFY(later.frame.read(image.channels[0]).value(0, 0) == 100.0);
+    QVERIFY(later.frame.read(image.channels[1]).value(0, 0) == 500.0);
+    QVERIFY(later.frame.read(image.channels[2]).value(0, 0) == 900.0);
 }
 
 void GraphicsSceneFileLoaderTests::gfdExtendedGoldenSceneLoadsLiteralContent()

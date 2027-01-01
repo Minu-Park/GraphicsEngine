@@ -75,6 +75,8 @@ inline GraphicsImageReader::GraphicsImageReader(const GraphicsImageHandle& sourc
     using namespace graphics_image_reader_detail;
     if (!source || !source->isValid()) return;
     const auto& image = *source;
+    // Channel 0 alone would show one color of an unknown picture.
+    if (image.channelsUnknown) return;
     width = image.width;
     height = image.height;
     significantBits = image.significantBits;

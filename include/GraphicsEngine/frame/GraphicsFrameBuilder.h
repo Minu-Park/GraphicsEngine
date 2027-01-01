@@ -793,6 +793,7 @@ public:
         }
         m_fixedScratch.reset();
         m_reservedMemory = {};
+        m_assembler.content().forgetUnknownChannels();
         return m_assembler.publish();
     }
 

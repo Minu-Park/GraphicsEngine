@@ -71,10 +71,9 @@ them in its own SDK for separately built plugins. The installed CMake package is
 `GraphicsEngine`, so later parts can join it without a new package. Such a plugin and its
 host exchange [frame records](frame-record.md) and shared samples, never GF objects, so
 the C++ object layout is not the wire interface. [Frame types](frame.md#installed-frame-types)
-says what stays within a major version. Separately built consumers still need compatible
-frame-record semantics and the matching Bridge protocol; a protocol match by itself does not
-make a reader understand a new resource mode. The pre-release affine Range contract uses the
-exact matched source SDK and engine core, as described in [frame creation](frame.md#creating-frames).
+says what stays within a major version. Separately built consumers still need the matching
+Bridge protocol, and a protocol match by itself does not make an older reader understand a
+new resource mode. [Later versions](frame-record.md#later-versions) says what such a reader does.
 
 GraphicsEngine SDK 1.0.0 promises the GF types only. The other parts keep changing in
 source until a later version adds them.
@@ -241,10 +240,8 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   `AffinePhysical` without adding XY planes. Its double-precision origin is
   `(xOffset, yOffset)`, column step `(xScale, yColumnStep)`, and row step
   `(xRowStep, yScale)`, all in `lengthUnit`. The independent basis vectors
-  must be finite and non-degenerate under the shared normalized affine-basis rule; the two new cross terms default to zero.
-  The existing float coordinate accessors keep their signatures;
-  `precisePhysicalXYAt(sample, unit)` returns the double physical pair and
-  does not depend on whether the Z observation is valid. `PixelGrid` still
+  must be finite and non-degenerate under the shared normalized affine-basis rule; the two cross terms default to zero.
+  The physical position of a sample does not depend on whether its Z observation is valid. `PixelGrid` still
   claims no physical XY. `publish()` refuses calibration or X/Y values without
   their mode, because a view would silently ignore them.
 - **An image can own a metric pixel-center grid without a Range.** Set the optional grid and coordinate reference

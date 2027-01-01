@@ -734,6 +734,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
                            GraphicsSceneFileKind::GraphicsFrameFile,
                            GraphicsSceneFileError::InvalidData);
     }
+    content.nameUnknownChannels();
     auto published = std::move(builder).publish();
     if (stream.status() != QDataStream::Ok || !published)
     {

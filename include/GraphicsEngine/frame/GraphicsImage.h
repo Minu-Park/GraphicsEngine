@@ -81,6 +81,13 @@ struct GraphicsImage
     /** Local (empty) or reported coordinate reference, meaningful only with physicalGrid. */
     std::string physicalGridReferenceId;
 
+    /**
+     * Whether channel 0 stands for all channels, because the version that made the image did not know the format of its
+     * samples. addImage() sets it. A version that knows the format names the channels when it reads a record or a file.
+     * An image that names channel 0 without this flag means that channel only.
+     */
+    bool channelsUnknown = false;
+
     /** Remove the calibration, retaining reference string capacity for a later report. */
     void clearPhysicalGrid() noexcept
     {
@@ -103,6 +110,8 @@ inline constexpr const char* kTooManySignificantBits = "the sensor cannot delive
     if (!image.channels.front()) return "there are no samples";
     for (std::size_t i = 1U; i < image.channels.size(); ++i)
         if (image.channels[i] && !image.channels[i - 1U]) return "there is a gap between the channels";
+    if (image.channelsUnknown && (image.channels[0U].channel != 0U || image.channels[1U]))
+        return "an image whose channels are not known names channel 0 only";
     if (image.physicalGrid && !image.physicalGrid->isValid())
         return "the physical grid needs a known unit, finite origin and non-collinear finite steps";
     return image.significantBits <= 64U ? nullptr : kTooManySignificantBits;

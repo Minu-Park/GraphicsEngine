@@ -1,0 +1,1 @@
+- An image whose pixel format this version does not know is marked with `channelsUnknown`, and a later version that knows the format names all its channels when it reads the record or the file. Before, such an image would have shown its first channel only, for example the red one as a gray picture.

@@ -478,6 +478,7 @@ void describeImage(Io& io, Image& image)
         // Like any unknown optional field it is skipped by the record reader.
         image.physicalGridReferenceId.clear();
     }
+    io.value(26U, image.channelsUnknown);
 }
 
 template <typename Io, typename Color>
@@ -601,6 +602,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     constexpr auto known = static_cast<unsigned>(GraphicsFrameComponent::All);
     if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U)
         return {GraphicsFrameError::InvalidInput, textOf(Problem::Damaged)};
+    content.nameUnknownChannels();
     return {GraphicsFrameError::NoError, ""};
 }
 } // namespace
