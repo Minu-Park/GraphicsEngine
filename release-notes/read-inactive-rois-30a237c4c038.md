@@ -1,0 +1,1 @@
+- `roiRecords()` and `activeRoi()` also read the 2D page that an inactive source shows, without making its tab active. Before, a consumer had to activate the source first, which changed the tab that the user saw. A result no longer means that the page is the active one: a consumer that needs that compares the page with `viewState().active2DSourceId`.
