@@ -586,7 +586,8 @@ public:
     /**
      * @brief Copies ROI records of the populated 2D page that a source shows, without activating it.
      * @details `pageId` is the `active2DSourceId` that viewState() or viewStateForSource() reports
-     *          for an attached source of this viewer; any other page returns nullopt.
+     *          for an attached source of this viewer; any other page returns nullopt. A result does
+     *          not mean that the page is active.
      */
     [[nodiscard]] std::optional<QVector<RoiRecord>> roiRecords(const QString& pageId) const;
     /** @brief Copies the highlighted analysis ROI of a page that roiRecords() accepts; no highlight returns empty. */

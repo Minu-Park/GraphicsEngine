@@ -23582,6 +23582,9 @@ void GraphicsEngineFrameRoutingTests::roiReadsOfInactiveSourceKeepTheActiveTab()
     const auto created = engine.createRoi(pageA, line);
     QCOMPARE(created.error, RoiError::None);
     QVERIFY(created.record.has_value());
+    // The analysis highlight of this page stays readable from another tab.
+    engine.m_imageBackend->setActiveAnalysisRegion({pageA, created.record->region.id});
+    QVERIFY(engine.activeRoi(pageA).has_value());
 
     QVERIFY(engine.activateSource(*bindingB));
     QCOMPARE(engine.m_activeView.activeTabId, pageB);
@@ -23597,7 +23600,11 @@ void GraphicsEngineFrameRoutingTests::roiReadsOfInactiveSourceKeepTheActiveTab()
     QCOMPARE(inactive->front().revision, created.record->revision);
     QCOMPARE(inactive->front().region.line, line.line);
     QCOMPARE(inactive->front().region.sourceId, pageA);
-    QVERIFY(!engine.activeRoi(pageA).has_value());
+    const auto highlighted = engine.activeRoi(pageA);
+    QVERIFY(highlighted.has_value());
+    QCOMPARE(highlighted->id, created.record->id);
+    QCOMPARE(highlighted->region.sourceId, pageA);
+    QVERIFY(!engine.activeRoi(pageB).has_value());
     const auto active = engine.roiRecords(pageB);
     QVERIFY(active.has_value() && active->isEmpty());
     const auto other = engine.roiRecords(pageCImage);
