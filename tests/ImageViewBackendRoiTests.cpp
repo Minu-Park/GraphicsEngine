@@ -1095,6 +1095,71 @@ private slots:
         QCOMPARE(widget.zoomPercent(), 5.0);
     }
 
+    void zoomStepFromFitStartsAtTheShownScale_data()
+    {
+        QTest::addColumn<QSize>("imageSize");
+        QTest::addColumn<bool>("wheel");
+        QTest::newRow("large image, actions") << QSize(2000, 1500) << false;
+        QTest::newRow("large image, wheel") << QSize(2000, 1500) << true;
+        QTest::newRow("small image, actions") << QSize(40, 30) << false;
+        QTest::newRow("small image, wheel") << QSize(40, 30) << true;
+    }
+
+    void zoomStepFromFitStartsAtTheShownScale()
+    {
+        QFETCH(QSize, imageSize);
+        QFETCH(bool, wheel);
+        ImageViewWidget widget;
+        widget.resize(400, 300);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        widget.setImage(makeTile(imageSize));
+        auto* view = widget.findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        const auto step = [&](const bool zoomIn) {
+            if (!wheel)
+            {
+                (zoomIn ? widget.actionZoomIn() : widget.actionZoomOut())->trigger();
+                return;
+            }
+            const QPointF center = view->viewport()->rect().center();
+            QWheelEvent event(center, view->viewport()->mapToGlobal(center), {}, QPoint(0, zoomIn ? 120 : -120),
+                              Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(view->viewport(), &event);
+        };
+        const auto closeTo = [](const double actual, const double expected) {
+            return std::abs(actual - expected) <= expected * 1e-9;
+        };
+        for (const bool zoomIn : {true, false})
+        {
+            widget.setFitMode(true);
+            const double fitted = widget.zoomPercent();
+            QVERIFY(fitted > 0.0 && !closeTo(fitted, 100.0));
+            step(zoomIn);
+            QVERIFY(!widget.isFitMode());
+            QVERIFY2(closeTo(widget.zoomPercent(), zoomIn ? fitted * 1.2 : fitted / 1.2),
+                     qPrintable(QStringLiteral("%1 -> %2").arg(fitted).arg(widget.zoomPercent())));
+        }
+    }
+
+    void zoomOutKeepsAFitBelowTheManualMinimum()
+    {
+        ImageViewWidget widget;
+        widget.resize(400, 300);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        widget.setImage(makeTile(QSize(16000, 20)));
+        const double fitted = widget.zoomPercent();
+        QVERIFY(fitted < Graphics2DViewportState::kMinimumZoomPercent);
+        // 5% is the smallest manual zoom and would enlarge this image.
+        widget.actionZoomOut()->trigger();
+        QVERIFY(widget.isFitMode());
+        QCOMPARE(widget.zoomPercent(), fitted);
+        widget.actionZoomIn()->trigger();
+        QVERIFY(!widget.isFitMode());
+        QCOMPARE(widget.zoomPercent(), Graphics2DViewportState::kMinimumZoomPercent);
+    }
+
     void rangePixelLabelsRenderAtMaximumZoom_data()
     {
         QTest::addColumn<double>("aspect");

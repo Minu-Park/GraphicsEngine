@@ -1,0 +1,1 @@
+- Zooming in or out from Fit starts at the fitted scale. Before, the first step started at the last manual zoom, so an image fitted at 20% jumped to 120%, and zooming out could enlarge it.

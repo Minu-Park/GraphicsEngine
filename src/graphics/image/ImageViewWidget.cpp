@@ -40,6 +40,7 @@ namespace
 {
 constexpr qreal kMinZoomFactor = Graphics2DViewportState::kMinimumZoomPercent / 100.0;
 constexpr qreal kMaxZoomFactor = Graphics2DViewportState::kMaximumZoomPercent / 100.0;
+constexpr qreal kZoomStep = 1.2;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
 constexpr qint64 kHoverUpdateIntervalMs = 100;
 
@@ -601,11 +602,11 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
-        setZoomFactor(m_zoomFactor * 1.2);
+        if (const auto factor = steppedZoomFactor(true)) setZoomFactor(*factor);
     });
     connect(m_actionZoomOut, &QAction::triggered, this, [this]()
     {
-        setZoomFactor(m_zoomFactor / 1.2);
+        if (const auto factor = steppedZoomFactor(false)) setZoomFactor(*factor);
     });
     connect(m_actionOriginal, &QAction::triggered, this, [this]()
     {
@@ -690,14 +691,13 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
             return;
         }
 
-        const qreal scaleFactor = (angleDelta > 0) ? 1.2 : (1.0 / 1.2);
-        const qreal newZoom = std::clamp(m_zoomFactor * scaleFactor, kMinZoomFactor, kMaxZoomFactor);
-        if (qFuzzyCompare(newZoom, m_zoomFactor))
+        const auto newZoom = steppedZoomFactor(angleDelta > 0);
+        if (!newZoom)
         {
             return;
         }
 
-        m_zoomFactor = newZoom;
+        m_zoomFactor = *newZoom;
         m_fitMode = false;
         m_actionFit->blockSignals(true);
         m_actionFit->setChecked(false);
@@ -1457,6 +1457,19 @@ void ImageViewWidget::resetZoom()
 {
     m_zoomFactor = 1.0;
     setFitMode(false);
+}
+
+std::optional<qreal> ImageViewWidget::steppedZoomFactor(const bool zoomIn) const
+{
+    // Fit scales the view without writing m_zoomFactor, which keeps the last manual zoom.
+    const qreal current = m_fitMode && m_hasContent ? m_view->transform().m11() : m_zoomFactor;
+    const qreal next = std::clamp(zoomIn ? current * kZoomStep : current / kZoomStep, kMinZoomFactor, kMaxZoomFactor);
+    // A Fit below the manual minimum has no smaller manual zoom: clamping up would enlarge the image.
+    if (zoomIn ? next <= current : next >= current)
+    {
+        return std::nullopt;
+    }
+    return next;
 }
 
 void ImageViewWidget::setZoomFactor(const qreal factor)
