@@ -269,6 +269,11 @@ protected:
     void hideEvent(QHideEvent* event) override;
 
 private:
+    /**
+     * @brief Returns the manual zoom one step in or out from the scale shown now, in Fit as well.
+     * @return Empty when the supported range has no further zoom in that direction.
+     */
+    [[nodiscard]] std::optional<qreal> steppedZoomFactor(bool zoomIn) const;
     /** @brief Reapplies the fit or manual view transform. */
     void applyViewTransform();
     void notifyTileViewportChanged(bool forceRender = false);
