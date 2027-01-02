@@ -75,8 +75,22 @@ says what stays within a major version. Separately built consumers still need th
 Bridge protocol, and a protocol match by itself does not make an older reader understand a
 new resource mode. [Later versions](frame-record.md#later-versions) says what such a reader does.
 
-GraphicsEngine SDK 1.0.0 promises the GF types only. The other parts keep changing in
-source until a later version adds them.
+The current module source baseline is the annotated `v1.0.0` tag at
+`32638099abe5a983edc79f1989331abc15b44e17`, with CMake project version 1.0.0.
+Earlier version labels in the [release-note history](../../RELEASE_NOTE.md) describe
+historical development snapshots; the former tags were retired when this baseline
+was established. They are not current release refs. The source tag does not turn
+pending notes into a separately published binary release.
+
+GraphicsEngine SDK 1.0.0 promises the GF types (the installed Contracts target).
+Source-build Engine, Viewer and the existing native FramePlane are available at
+this revision, but that does not establish the proposed standalone Bridge API as
+an installed SDK contract. A separately published consumer SDK can include the
+Contracts and consumer-owned transport support under its own approved distribution
+terms and identity; this does not make it another GraphicsEngine release or grant
+a license to the wider GraphicsEngine source. The other parts
+remain governed by their source contracts until a later owner-approved release
+adds them to the installed SDK.
 
 ## Capture information
 
@@ -593,10 +607,14 @@ Each step leaves the module buildable and is accepted by itself.
 
 These need an owner decision and are proposals until then.
 
-- **Bridge release:** GraphicsEngine SDK 1.1.0, after the GF types. Files and analysis do not hold back
-  either release.
-- **Bridge versions:** versions with the same major number work together from the
-  first release with Bridge on, so its messages may only be extended within a
-  major version.
+- **Bridge release proposal:** the standalone `GraphicsBridge` target and API are a
+  future release decision after the GF types. The earlier proposed SDK 1.1.0 label
+  is not an assigned release version. The 1.0.0 source tag and a consumer's 1.0.0
+  plugin SDK do not establish this standalone Bridge contract. Files and analysis
+  do not hold back that future release.
+- **Bridge versions (proposal):** versions with the same major number work together
+  from the first release with Bridge on, so its messages may only be extended
+  within a major version. This proposal does not change the existing native
+  FramePlane protocol or its versioning rules.
 - **Waiting in `send()`:** one second by default.
 - **License:** the repository has no license file, which a source consumer needs.

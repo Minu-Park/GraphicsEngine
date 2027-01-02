@@ -100,7 +100,7 @@ python tests\perf\compare_perf.py --metric p99 --baseline baseline-1.json baseli
 
 The Qt 6.12 runtime DLLs must be on `PATH` (or deployed beside the executable) before the executable starts; VTK codec DLLs are needed only when file-codec tests or saves use them.
 
-To measure an older revision with the current workloads and metadata, overlay only `tests/perf` onto a worktree of that revision. The `v1.6.0` sources with the perf target are `d9f4915`; overlaying `CMakeLists.txt` as well would reference later source files. The overlaid report's `gitDescribe` ends in `-dirty`, which is expected.
+To measure an older revision with the current workloads and metadata, overlay only `tests/perf` onto a worktree of that revision. The historical `v1.6.0` tag (former commit `d9019c981418bcf595f6681e0922c9ed9bf7ba4e`) was retired when the `v1.0.0` source baseline was established. The benchmark source with the perf target is the distinct commit `d9f49152cdcde74283f969f428bf6a8f95d7fd7d`; use that exact revision, not the former tag or the current baseline. Overlaying `CMakeLists.txt` as well would reference later source files. The overlaid report's `gitDescribe` ends in `-dirty`, which is expected.
 
 ```powershell
 git worktree add --detach ..\ge-baseline d9f4915
