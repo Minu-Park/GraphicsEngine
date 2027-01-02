@@ -1,0 +1,1 @@
+- `roiRecords()` and `activeRoi()` also read the 2D page that an inactive source shows, without making its tab active. Before, a consumer had to activate the source first, which changed the tab that the user saw.

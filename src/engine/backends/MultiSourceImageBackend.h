@@ -350,6 +350,8 @@ public:
     [[nodiscard]] qreal zoomPercent() const noexcept;
     /** Returns the preserved 2D viewport state of one live source page without switching the active page. */
     [[nodiscard]] std::optional<Graphics2DViewportState> viewportStateForSource(const QString& sourceId) const;
+    /** Returns the view of one live source page for a read; neither activates nor materializes it. */
+    [[nodiscard]] ImageViewWidget* widgetForSource(const QString& sourceId) const;
 
     /** The active page's view for an explicit command; materializes the page if its presentation is deferred. */
     [[nodiscard]] ImageViewWidget* widget();

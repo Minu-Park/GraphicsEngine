@@ -2557,6 +2557,13 @@ std::optional<Graphics2DViewportState> MultiSourceImageBackend::viewportStateFor
     return viewport;
 }
 
+ImageViewWidget* MultiSourceImageBackend::widgetForSource(const QString& sourceId) const
+{
+    const SourceEntry* const entry = source(sourceId);
+    const ImageViewBackend* const backend = entry != nullptr ? entry->liveBackend() : nullptr;
+    return backend != nullptr ? backend->widget() : nullptr;
+}
+
 ImageViewWidget* MultiSourceImageBackend::widget()
 {
     materializeActivePage();

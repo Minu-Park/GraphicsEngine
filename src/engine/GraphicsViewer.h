@@ -583,9 +583,13 @@ public:
     bool setAnalysisViewSettings(const QUuid& resultId, const PlotViewSettings& settings);
     /** @brief Fits an exact live result plot, preserving its manual Y policy. */
     bool fitAnalysisView(const QUuid& resultId);
-    /** @brief Copies ROI records for the explicitly identified active populated 2D page. */
+    /**
+     * @brief Copies ROI records of the populated 2D page that a source shows, without activating it.
+     * @details `pageId` is the `active2DSourceId` that viewState() or viewStateForSource() reports
+     *          for an attached source of this viewer; any other page returns nullopt.
+     */
     [[nodiscard]] std::optional<QVector<RoiRecord>> roiRecords(const QString& pageId) const;
-    /** @brief Copies the highlighted analysis ROI on an explicitly active populated 2D page; no highlight returns empty. */
+    /** @brief Copies the highlighted analysis ROI of a page that roiRecords() accepts; no highlight returns empty. */
     [[nodiscard]] std::optional<RoiRecord> activeRoi(const QString& pageId) const;
     /** @brief Creates source-coordinate geometry on an explicit active page without analysis. */
     RoiResult createRoi(const QString& pageId, const AnalysisRegion& geometry);
@@ -1346,8 +1350,10 @@ private:
     [[nodiscard]] QString activeRangePageId() const;
     /** Page receiving display options: visible 2D target, or the existing companion in 3D. */
     [[nodiscard]] QString displaySettingsPageId() const;
-    /** Exact ROI target: the active attached 2D page's widget, or null when pageId is not that page. */
+    /** Exact ROI edit target: the active attached 2D page's widget, or null when pageId is not that page. */
     [[nodiscard]] ImageViewWidget* roiPageWidget(const QString& pageId) const;
+    /** ROI read target: the edit target, or the 2D page that an inactive attached source shows. Activates nothing. */
+    [[nodiscard]] ImageViewWidget* roiReadWidget(const QString& pageId) const;
     /** True when a registered source shows a single named image page. */
     [[nodiscard]] bool namedImagePage(const SourceSlot& slot) const noexcept;
     /** @brief Selects the same cadence key for input recording and status queries. */

@@ -3809,6 +3809,7 @@ private slots:
     void detachedTabRecordsFollowTheirHostAndSource();
     void closingActiveSinglePageSourceFallsBackToRemainingTab();
     void sourceScopedViewStateHostAndActivation();
+    void roiReadsOfInactiveSourceKeepTheActiveTab();
     void sourceScopedAnalysisQueriesIsolateLiveSources();
     void ordinaryImageAnalysisCaptureKeepsExactCoverage();
     void sameResourceAnalysisProvenanceAcrossCapturePaths();
@@ -23546,6 +23547,74 @@ void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
     QVERIFY(!engine.viewStateForSource(*bindingB).has_value());
     QVERIFY(engine.hostViewerForSource(*bindingB) == nullptr);
     QVERIFY(engine.viewStateForSource(*bindingA).has_value());
+}
+
+void GraphicsEngineFrameRoutingTests::roiReadsOfInactiveSourceKeepTheActiveTab()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
+    const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
+    const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
+    const auto bindingC = engine.addSource({2U, "dyn.c", "Dynamic C"});
+    QVERIFY(bindingA.has_value() && bindingB.has_value() && bindingC.has_value());
+    QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
+        singleImageFrame("img.a", solidTestImage(16, 16, 71), "Image A")));
+    QVERIFY(setFrameForSource(engine, "dyn.b", "Dynamic B",
+        singleImageFrame("img.b", solidTestImage(16, 16, 72), "Image B")));
+    QVERIFY(setFrameForSource(engine, "dyn.c", "Dynamic C", f3RangeImageFrame(10.0F, 10)));
+    const QString pageA = pageOf(engine, "dyn.a");
+    const QString pageB = pageOf(engine, "dyn.b");
+    const QString pageCImage = pageOf(engine, "dyn.c", "image.b");
+    QVERIFY(!pageA.isEmpty() && !pageB.isEmpty() && !pageCImage.isEmpty());
+
+    const auto shown = [&engine](const GraphicsSourceBinding& binding) {
+        const auto state = engine.viewStateForSource(binding);
+        return state.has_value() && state->viewport2D.has_value();
+    };
+    QVERIFY(engine.activateSource(*bindingC));
+    QTRY_VERIFY(shown(*bindingC));
+    QVERIFY(engine.activateSource(*bindingA));
+    QTRY_VERIFY(shown(*bindingA));
+    AnalysisRegion line;
+    line.shape = AnalysisRegionShape::Line;
+    line.line = QLine(1, 2, 8, 9);
+    const auto created = engine.createRoi(pageA, line);
+    QCOMPARE(created.error, RoiError::None);
+    QVERIFY(created.record.has_value());
+
+    QVERIFY(engine.activateSource(*bindingB));
+    QCOMPARE(engine.m_activeView.activeTabId, pageB);
+    QTRY_VERIFY(shown(*bindingB));
+    QVector<GraphicsPrimaryCommit> commits;
+    QObject::connect(&engine, &GraphicsViewer::primaryFrameCommitted, &engine,
+        [&commits](GraphicsPrimaryCommit commit) { commits.push_back(std::move(commit)); });
+
+    const auto inactive = engine.roiRecords(pageA);
+    QVERIFY(inactive.has_value());
+    QCOMPARE(inactive->size(), 1);
+    QCOMPARE(inactive->front().id, created.record->id);
+    QCOMPARE(inactive->front().revision, created.record->revision);
+    QCOMPARE(inactive->front().region.line, line.line);
+    QCOMPARE(inactive->front().region.sourceId, pageA);
+    QVERIFY(!engine.activeRoi(pageA).has_value());
+    const auto active = engine.roiRecords(pageB);
+    QVERIFY(active.has_value() && active->isEmpty());
+    const auto other = engine.roiRecords(pageCImage);
+    QVERIFY(other.has_value() && other->isEmpty());
+
+    // Only the page that an inactive source shows is readable, and edits still need the active page.
+    for (const QString& page : engine.pageIdsForSource(*bindingC))
+        QCOMPARE(engine.roiRecords(page).has_value(), page == pageCImage);
+    QVERIFY(!engine.roiRecords(QStringLiteral("no-such-page")).has_value());
+    QCOMPARE(engine.createRoi(pageA, line).error, RoiError::Unsupported);
+    QCOMPARE(engine.removeRoi(pageA, created.record->id).error, RoiError::Unsupported);
+
+    QCOMPARE(engine.m_activeView.activeTabId, pageB);
+    QCOMPARE(engine.m_imageBackend->activeSource(), pageB);
+    QVERIFY(commits.isEmpty());
+    QVERIFY(engine.activateSource(*bindingA));
+    QCOMPARE(engine.roiRecords(pageA)->front().id, created.record->id);
 }
 
 void GraphicsEngineFrameRoutingTests::ordinaryImageAnalysisCaptureKeepsExactCoverage()

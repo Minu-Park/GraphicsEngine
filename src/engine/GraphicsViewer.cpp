@@ -8358,9 +8358,29 @@ ImageViewWidget* GraphicsViewer::roiPageWidget(const QString& pageId) const
     return m_imageBackend->widget();
 }
 
+ImageViewWidget* GraphicsViewer::roiReadWidget(const QString& pageId) const
+{
+    if (QThread::currentThread() != thread()) return nullptr;
+    const QPointer<const GraphicsViewer> self(this);
+    ImageViewWidget* const active = roiPageWidget(pageId);
+    if (!self || active != nullptr) return active;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    {
+        if (!slot.active || std::none_of(slot.pages.begin(), slot.pages.end(),
+                [&pageId](const PageEntry& entry) { return entry.pageId == pageId; }))
+            continue;
+        // The active source answered above: its other pages are not shown.
+        if (m_activeView.hasActiveSource && m_activeView.activeSlot == slot.binding.slot) return nullptr;
+        const auto state = viewStateForSource(slot.binding);
+        if (!state || !state->viewport2D || QString::fromStdString(state->active2DSourceId) != pageId) return nullptr;
+        return m_imageBackend->widgetForSource(pageId);
+    }
+    return nullptr;
+}
+
 std::optional<QVector<RoiRecord>> GraphicsViewer::roiRecords(const QString& pageId) const
 {
-    ImageViewWidget* widget = roiPageWidget(pageId);
+    ImageViewWidget* widget = roiReadWidget(pageId);
     if (widget == nullptr) return {};
     auto result = widget->analysisRegions();
     for (auto& record : result) record.region.sourceId = pageId;
@@ -8368,7 +8388,7 @@ std::optional<QVector<RoiRecord>> GraphicsViewer::roiRecords(const QString& page
 }
 std::optional<RoiRecord> GraphicsViewer::activeRoi(const QString& pageId) const
 {
-    ImageViewWidget* widget = roiPageWidget(pageId);
+    ImageViewWidget* widget = roiReadWidget(pageId);
     if (widget == nullptr) return {};
     auto record = widget->activeAnalysisRegion();
     if (record) record->region.sourceId = pageId;
